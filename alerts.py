@@ -187,18 +187,40 @@ def fit_model(X, y):
     return CalibratedClassifierCV(base, method="sigmoid", cv=TimeSeriesSplit(n_splits=3)).fit(X, y)
 
 
-def holdout_stats(lab, thr):
-    """Train on the first 80 % of dates, test on the last 20 %: how often did p>=thr really reach +2 % in 2 days?"""
+def _holdout(lab):
+    """Train on the first 80 % of dates, predict the last 20 %. Returns (y_true, p) or None."""
     dates = np.sort(lab.index.unique())
-    cut = dates[int(len(dates) * 0.8)]
-    tr = lab[lab.index <= dates[max(int(len(dates) * 0.8) - H - 1, 0)]].sort_index()
-    te = lab[lab.index > cut]
+    k = int(len(dates) * 0.8)
+    tr = lab[lab.index <= dates[max(k - H - 1, 0)]].sort_index()
+    te = lab[lab.index > dates[k]]
     if len(tr) < 1000 or len(te) < 200 or tr["y"].nunique() < 2:
         return None
     m = fit_model(tr[FEATS].values, tr["y"].values)
-    p = m.predict_proba(te[FEATS].values)[:, 1]
+    return te["y"].values, m.predict_proba(te[FEATS].values)[:, 1]
+
+
+def holdout_stats(lab, thr):
+    """How often did p>=thr really reach +2 % within 2 days on data the model had not seen?"""
+    r = _holdout(lab)
+    if r is None:
+        return None
+    y, p = r
     sel = p >= thr
-    return {"base": float(te["y"].mean()), "n": int(sel.sum()), "hit": float(te["y"].values[sel].mean()) if sel.any() else float("nan")}
+    return {"base": float(y.mean()), "n": int(sel.sum()), "hit": float(y[sel].mean()) if sel.any() else float("nan")}
+
+
+def log_holdout_table(lab):
+    r = _holdout(lab)
+    if r is None:
+        log("Holdout: not enough data")
+        return
+    y, p = r
+    log(f"HOLDOUT (last 20% of history, unseen): rows={len(y)} base rate of +2% in 2 days = {y.mean():.1%}")
+    for th in (0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.55):
+        sel = p >= th
+        log(f"  p>={th:.0%}: signals={int(sel.sum()):6d}  hit-rate={y[sel].mean():.1%}" if sel.any() else f"  p>={th:.0%}: no signals")
+    top = p >= np.quantile(p, 0.95)
+    log(f"  top 5% of predictions: hit-rate={y[top].mean():.1%} (n={int(top.sum())})")
 
 
 # ------------------------------------------------------------------ news
@@ -318,6 +340,7 @@ def main():
     train = lab[lab["y"].notna()].sort_index()
     model = fit_model(train[FEATS].values, train["y"].values)
     hs = holdout_stats(train, a.min_prob)
+    log_holdout_table(train)
 
     last = lab.groupby("ticker").tail(1).reset_index().set_index("ticker")
     last["p"] = model.predict_proba(last[FEATS].values)[:, 1]

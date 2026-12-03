@@ -1,0 +1,51 @@
+name: NSE alerts
+
+on:
+  schedule:
+    # every 30 min, 08:30-16:00 IST on weekdays (the script itself only acts 09:20-16:15 IST)
+    - cron: "*/30 3-10 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Ignore market hours (for testing)"
+        default: "false"
+      dry_run:
+        description: "Print the message instead of sending"
+        default: "false"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nse-alerts
+  cancel-in-progress: false
+
+jobs:
+  alert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-alerts.txt
+      - run: pip install -r requirements-alerts.txt
+      - name: Restore already-sent state
+        uses: actions/cache@v4
+        with:
+          path: sent.json
+          key: nse-sent-${{ github.run_id }}
+          restore-keys: nse-sent-
+      - name: Run alert bot
+        env:
+          ALERT_FORCE: ${{ github.event.inputs.force }}
+          ALERT_DRY_RUN: ${{ github.event.inputs.dry_run }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TWILIO_ACCOUNT_SID: ${{ secrets.TWILIO_ACCOUNT_SID }}
+          TWILIO_AUTH_TOKEN: ${{ secrets.TWILIO_AUTH_TOKEN }}
+          TWILIO_FROM: ${{ secrets.TWILIO_FROM }}
+          ALERT_PHONE: ${{ secrets.ALERT_PHONE }}
+        run: python alerts.py
